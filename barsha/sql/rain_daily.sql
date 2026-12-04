@@ -90,6 +90,35 @@ flagged as (
     from screened s
     left join corroborated c using (station_id, obs_date)
 ),
+-- A day held as suspect must not shape any later year's history either: otherwise one broken
+-- reading becomes the "previous highest" for good and inflates the percentiles, so no real
+-- storm can be called a record again. Screening above still uses every earlier wet day (it
+-- has to, to decide what is suspect); the published thresholds leave suspect days out.
+believable_wet as (
+    select station_id, year as yr, prcp_mm from flagged
+    where prcp_quality = 'complete' and prcp_mm >= 1.0 and not is_suspect
+),
+clean_thresholds as (
+    select
+        sy.station_id, sy.yr,
+        count(w.prcp_mm) as prior_wet_days,
+        quantile_cont(w.prcp_mm, 0.99) as p99_wet_mm,
+        quantile_cont(w.prcp_mm, 0.999) as p999_wet_mm,
+        max(w.prcp_mm) as prior_max_mm
+    from station_years sy
+    left join believable_wet w on w.station_id = sy.station_id and w.yr < sy.yr
+    group by sy.station_id, sy.yr
+),
+restated as (
+    select f.* replace (
+        case when ct.prior_wet_days >= 300 then round(ct.p99_wet_mm, 1) end as p99_wet_mm,
+        case when ct.prior_wet_days >= 300 then round(ct.p999_wet_mm, 1) end as p999_wet_mm,
+        ct.prior_max_mm as prior_max_mm,
+        ct.prior_wet_days as prior_wet_days
+    )
+    from flagged f
+    join clean_thresholds ct on ct.station_id = f.station_id and ct.yr = f.year
+),
 -- The previous maximum also counts believable days earlier in the same year. They are already
 -- in the past, so this leaks nothing; without them, a second, smaller "record" in one year
 -- would be announced as the wettest day on record. Percentiles stay on earlier years only.
@@ -100,7 +129,7 @@ recorded as (
             rows between unbounded preceding and 1 preceding
         )) as prior_max_mm
     )
-    from flagged
+    from restated
 )
 select * exclude (far_above_station),
     coalesce(prcp_mm > prior_max_mm, false) and prior_wet_days >= 300 and not is_suspect as is_station_record,
