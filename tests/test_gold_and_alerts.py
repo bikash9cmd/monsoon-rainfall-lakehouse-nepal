@@ -83,6 +83,31 @@ def test_same_year_suspect_spike_does_not_hide_a_later_record(mirror, lake_dir, 
     assert july["is_station_record"] and july["prior_max_mm"] == pytest.approx(10.2, abs=0.1)
 
 
+def test_suspect_spike_does_not_raise_later_years_thresholds(mirror, lake_dir, history):
+    # 406 mm in April 2020 with dry neighbours is held as suspect. A corroborated 203 mm in
+    # July 2021 is the wettest believable day the station has had, so it must be a record and
+    # the spike must not leak into 2021's previous maximum or percentiles.
+    mirror.put(2020, KTM, year_rows(KTM, 2020, {date(2020, 4, 19): 16.0}))
+    mirror.put(2020, OKH, year_rows(OKH, 2020))
+    mirror.put(2021, KTM, year_rows(KTM, 2021, {date(2021, 7, 1): 8.0}))
+    mirror.put(2021, OKH, year_rows(OKH, 2021, {date(2021, 7, 1): 3.0}))
+    years = history + [2020, 2021]
+    silver = _load(mirror, lake_dir, years)
+    frames = build_gold_frames(silver, date(2021, 7, 1))
+    rain = frames["rain_daily"]
+
+    spike = rain[(rain.station_id == KTM) & (rain.obs_date == "2020-04-19")].iloc[0]
+    july = rain[(rain.station_id == KTM) & (rain.obs_date == "2021-07-01")].iloc[0]
+    assert spike["alert_level"] == "suspect"
+    assert july["prior_max_mm"] == pytest.approx(10.2, abs=0.1)
+    assert july["p999_wet_mm"] == pytest.approx(10.2, abs=0.1)
+    assert july["is_station_record"] and july["alert_level"] == "red"
+
+    b = build_bulletin(rain, frames["station_health"], date(2021, 7, 1))
+    ktm = next(a for a in b["alerts"] if a["station_id"] == KTM)
+    assert "Wettest day" in ktm["en"] and "406" not in ktm["en"]
+
+
 def test_isolated_spike_is_held_as_suspect_but_corroborated_one_is_not(mirror, lake_dir, history):
     # Kathmandu: a 400 mm day with dry neighbours. Okhaldhunga (~130 km away) gets the same
     # in a later year, but Kathmandu has heavy rain the day before.
