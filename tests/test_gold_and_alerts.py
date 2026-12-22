@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pandas as pd
 import pytest
 
-from barsha.alerts import build_bulletin, ne_digits, render
+from barsha.alerts import build_bulletin, names, ne_digits, render
 from barsha.gold import build_gold_frames
 from barsha.ingest import ingest
 from barsha.source import LocalSource
@@ -222,3 +222,41 @@ def test_one_station_silent_while_others_report(mirror, lake_dir):
 
 def test_nepali_digits():
     assert ne_digits("2024-09-28") == "२०२४-०९-२८"
+
+
+NEW = "44441099999"  # not in STATION_NAMES; conftest names it "SOMEWHERE, NP"
+
+
+def test_station_missing_from_name_table_is_named_from_gsod(mirror, lake_dir):
+    for y in range(2010, 2020):
+        mirror.put(y, KTM, year_rows(KTM, y, wet_in=0.4))
+        mirror.put(y, NEW, year_rows(NEW, y, wet_in=0.4))
+    mirror.put(2020, KTM, year_rows(KTM, 2020, {date(2020, 7, 1): 3.0}))
+    mirror.put(2020, NEW, year_rows(NEW, 2020, {date(2020, 7, 1): 8.0}))
+    silver = _load(mirror, lake_dir, list(range(2010, 2021)))
+    frames = build_gold_frames(silver, date(2020, 7, 1))
+    b = build_bulletin(frames["rain_daily"], frames["station_health"], date(2020, 7, 1))
+
+    new_alert = next(a for a in b["alerts"] if a["station_id"] == NEW)
+    assert new_alert["type"] == "EXTREME_RAIN"
+    assert new_alert["en"].startswith("Barsha rain report (Somewhere): 203 mm")
+    assert new_alert["ne"].startswith("वर्षा प्रतिवेदन (Somewhere):")
+    assert "()" not in render(b) and ", Np" not in render(b)
+
+
+@pytest.mark.parametrize(
+    ("fallback", "expected"),
+    [
+        ("TRIBHUVAN INTERNATIONAL, NP", "Tribhuvan International"),
+        ("  SIMIKOT, NP ", "Simikot"),
+        ("", NEW),
+        (None, NEW),
+        (float("nan"), NEW),
+    ],
+)
+def test_names_fallback_strips_country_and_never_returns_blank(fallback, expected):
+    assert names(NEW, fallback) == (expected, expected)
+
+
+def test_names_prefers_the_curated_table():
+    assert names(KTM, "TRIBHUVAN INTERNATIONAL, NP") == ("Kathmandu Airport", "काठमाडौं विमानस्थल")
