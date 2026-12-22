@@ -48,12 +48,28 @@ def ne_digits(value) -> str:
     return str(value).translate(_NEPALI_DIGITS)
 
 
-def names(station_id: str, fallback: str = "") -> tuple[str, str]:
-    return STATION_NAMES.get(station_id, (fallback.title(), fallback.title()))
+def names(station_id: str, fallback: str | None = "") -> tuple[str, str]:
+    """English and Nepali names for a station.
+
+    Stations outside STATION_NAMES (a station GSOD adds later, or a local mirror) fall back to
+    the GSOD name without its ", NP" country suffix, and to the station id when that is blank,
+    so an alert never names an empty string.
+    """
+    if station_id in STATION_NAMES:
+        return STATION_NAMES[station_id]
+    label = "" if fallback is None or pd.isna(fallback) else str(fallback).strip()
+    label = label.removesuffix(", NP").strip().title() or station_id
+    return label, label
 
 
-def _rain_alert(row) -> dict:
-    en_name, ne_name = names(row.station_id)
+def _station_labels(health: pd.DataFrame) -> dict[str, str]:
+    if "station_name" not in health.columns:
+        return {}
+    return dict(zip(health["station_id"], health["station_name"], strict=True))
+
+
+def _rain_alert(row, fallback: str | None = "") -> dict:
+    en_name, ne_name = names(row.station_id, fallback)
     day = row.obs_date.date().isoformat()
     mm = round(float(row.prcp_mm))
     en_cat, ne_cat = CATEGORY_TEXT.get(row.rain_category, (str(row.rain_category), str(row.rain_category)))
@@ -85,16 +101,17 @@ def _rain_alert(row) -> dict:
 def build_bulletin(rain_daily: pd.DataFrame, health: pd.DataFrame, as_of: date, lookback_days: int = 2) -> dict:
     alerts: list[dict] = []
     window_start = pd.Timestamp(as_of - timedelta(days=lookback_days))
+    labels = _station_labels(health)
     recent = rain_daily[(rain_daily["obs_date"] >= window_start) & (rain_daily["obs_date"] <= pd.Timestamp(as_of))]
 
     # One alert per station: its wettest day in the window.
     flagged = recent[recent["alert_level"].isin(["red", "orange"])]
     wettest = flagged.sort_values("prcp_mm", ascending=False).drop_duplicates("station_id")
     for row in wettest.itertuples():
-        alerts.append(_rain_alert(row))
+        alerts.append(_rain_alert(row, labels.get(row.station_id)))
 
     for row in recent[recent["alert_level"] == "suspect"].itertuples():
-        en_name, _ = names(row.station_id)
+        en_name, _ = names(row.station_id, labels.get(row.station_id))
         alerts.append({
             "type": "SUSPECT_VALUE",
             "level": "review",
